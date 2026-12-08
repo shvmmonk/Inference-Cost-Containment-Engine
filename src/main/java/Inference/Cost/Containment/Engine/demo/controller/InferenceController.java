@@ -6,6 +6,8 @@ import Inference.Cost.Containment.Engine.demo.service.GroqService;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.http.MediaType;
 
+import jakarta.validation.Valid;
+
 @RestController
 @RequestMapping("/api/inference")
 public class InferenceController {
@@ -21,7 +23,7 @@ public class InferenceController {
         produces = MediaType.APPLICATION_JSON_VALUE
     )
     public String generate(
-            @RequestBody InferenceRequest request) {
+            @Valid @RequestBody InferenceRequest request) {
 
         return groqService.generateResponse(
                 request.getPrompt(),
