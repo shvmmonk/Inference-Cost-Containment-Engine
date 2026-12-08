@@ -4,6 +4,7 @@ import Inference.Cost.Containment.Engine.demo.dto.Message;
 import Inference.Cost.Containment.Engine.demo.dto.GroqRequest;
 import Inference.Cost.Containment.Engine.demo.dto.GroqResponse;
 import Inference.Cost.Containment.Engine.demo.dto.Usage;
+import Inference.Cost.Containment.Engine.demo.exception.GroqApiException;
 
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
@@ -27,6 +28,7 @@ public class GroqService {
     private final RestClient restClient;
     private final JsonMapper objectMapper;
     private final CostCalculationService costCalculationService;
+    private final RetryService retryService;
 
     @Value("${groq.api.model}")
     private String model;
@@ -34,11 +36,13 @@ public class GroqService {
     public GroqService(
             RestClient groqRestClient,
             JsonMapper objectMapper,
-            CostCalculationService costCalculationService) {
+            CostCalculationService costCalculationService,
+            RetryService retryService) {
 
         this.restClient = groqRestClient;
         this.objectMapper = objectMapper;
         this.costCalculationService = costCalculationService;
+        this.retryService = retryService;
     }
 
     public String generateResponse(String prompt,
@@ -52,13 +56,12 @@ public class GroqService {
                 maxTokens
         );
 
-        String rawResponse = restClient.post()
-                .uri("/chat/completions")
-                .body(request)
-                .retrieve()
-                .body(String.class);
+        String rawResponse = retryService.execute(
+                () -> executeApiRequest(request)
+        );
 
         if (rawResponse == null) {
+
             throw new IllegalStateException(
                     "Empty response from Groq API"
             );
@@ -74,6 +77,7 @@ public class GroqService {
             Usage usage = response.getUsage();
 
             if (usage == null) {
+
                 throw new IllegalStateException(
                         "Token usage information missing"
                 );
@@ -86,12 +90,18 @@ public class GroqService {
                     : null;
 
             logger.info("Model: {}", response.getModel());
-            logger.info("Input tokens: {}", usage.getPromptTokens());
-            logger.info("Completion tokens: {}", usage.getCompletionTokens());
-            logger.info("Total tokens: {}", usage.getTotalTokens());
-            logger.info("Reasoning tokens: {}", reasoningTokens);
 
-            // Automated cost calculation
+            logger.info("Input tokens: {}",
+                    usage.getPromptTokens());
+
+            logger.info("Completion tokens: {}",
+                    usage.getCompletionTokens());
+
+            logger.info("Total tokens: {}",
+                    usage.getTotalTokens());
+
+            logger.info("Reasoning tokens: {}",
+                    reasoningTokens);
 
             BigDecimal estimatedCost =
                     costCalculationService.calculateCost(
@@ -110,5 +120,38 @@ public class GroqService {
         }
 
         return rawResponse;
+    }
+
+    private String executeApiRequest(GroqRequest request) {
+
+        return restClient.post()
+                .uri("/chat/completions")
+                .body(request)
+                .retrieve()
+                .onStatus(
+                        status -> status.isError(),
+                        (httpRequest, httpResponse) -> {
+
+                            int statusCode =
+                                    httpResponse.getStatusCode()
+                                            .value();
+
+                            String retryAfter =
+                                    httpResponse.getHeaders()
+                                            .getFirst("Retry-After");
+
+                            logger.warn(
+                                    "Groq API returned HTTP {}",
+                                    statusCode
+                            );
+
+                            throw new GroqApiException(
+                                    statusCode,
+                                    "Inference provider request failed",
+                                    retryAfter
+                            );
+                        }
+                )
+                .body(String.class);
     }
 }
